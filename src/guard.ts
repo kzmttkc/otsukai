@@ -112,10 +112,12 @@ export class Guard {
     try {
       res = await this.opts.payer.pay(spec.url, body);
     } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      // Raised before any signature, so nothing was spent. The agent reads it as a refusal.
+      if (reason.startsWith("vet402 BLOCK")) return refuse(reason);
       // We can't tell whether the payment settled before the error, so we count it as spent:
       // overcounting only shrinks this errand's budget, undercounting could take it past the cap.
       this.spentAtomic += quote.atomic;
-      const reason = err instanceof Error ? err.message : String(err);
       this.record({ route, what, priceUsd: quote.usd, status: "failed", reason: `${reason} (counted as spent)` });
       return { ok: false, reason: `payment failed: ${reason}` };
     }

@@ -53,6 +53,8 @@ npm run spike -- wallet           # the Altana wallet address and its balances
 
 Fill in `.env`: `ATTRIBUTION_TAG` (from `loops project get --event agents-open-for-business`) and
 `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`, default `gemini-3.5-flash`). Fund the wallet with CELO (one-time KeyStore registration, ~9.1 CELO) and a little USD₮.
+`VET402_API_KEY` (optional) checks a paid URL with vet402 before signing. Only a BLOCK decision skips that payment.
+`VET402_BASE_URL` (optional) sets the API base for the check. Default `https://vet402.com/api/v1`.
 
 ```sh
 npm run errand -- "What do Lagos students say about Kuda vs OPay?" --for "Ada, UNILAG" --cap 0.03
