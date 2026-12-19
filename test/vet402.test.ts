@@ -1,9 +1,13 @@
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { checkBeforePay } from "../src/vet402.js";
+import { checkBeforePay, resetVet402Cache, Vet402BlockError } from "../src/vet402.js";
 import { Guard, toAtomic } from "../src/guard.js";
 import { AltanaSessionPayer } from "../src/payer.js";
 import { ROUTES, type RouteId } from "../src/routes.js";
+
+beforeEach(() => {
+  resetVet402Cache();
+});
 
 const VET_BASE = "https://vet402.test/api/v1";
 const VET_KEY = "test-key";
@@ -139,6 +143,194 @@ test("second call does not resolve again", async () => {
     `${VET_BASE}/resolve?method=POST&q=${encodeURIComponent(seller)}`,
   ]);
   assert.equal(calls.filter((url) => url.includes("/decision?")).length, 3);
+});
+
+test("lowercase block is treated as BLOCK", async () => {
+  const seller = "https://seller.example/block-lower";
+  const id = "res_block_lower";
+  const fetchFn: typeof fetch = async (url, init) => {
+    assertBearer(init);
+    if (String(url).includes("/resolve?")) return json({ resource: { resource_id: id } });
+    return json({ recommendation: " block " });
+  };
+  const result = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+  assert.deepEqual(result, { checked: true, recommendation: "BLOCK", resourceId: id });
+});
+
+test("an unknown recommendation fails open with a note", async () => {
+  const seller = "https://seller.example/maybe";
+  const fetchFn: typeof fetch = async (url, init) => {
+    assertBearer(init);
+    if (String(url).includes("/resolve?")) return json({ resource: { resource_id: "res_maybe" } });
+    return json({ recommendation: "MAYBE" });
+  };
+  const result = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+  assert.deepEqual(result, { checked: false, note: "vet402: unknown recommendation" });
+});
+
+test("decision HTTP 500 drops the cached id so the next call resolves again", async () => {
+  const seller = "https://seller.example/decision-500";
+  let decisions = 0;
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (url, init) => {
+    const href = String(url);
+    calls.push(href);
+    assertBearer(init);
+    if (href.includes("/resolve?")) return json({ resource: { resource_id: "res_d500" } });
+    decisions += 1;
+    if (decisions === 1) return new Response("down", { status: 500 });
+    return json({ recommendation: "ALLOW" });
+  };
+  const env = envWith();
+  const first = await checkBeforePay(seller, "GET", env, fetchFn);
+  assert.equal(first.checked, false);
+  assert.equal(first.note, "vet402: vet402 HTTP 500");
+  const second = await checkBeforePay(seller, "GET", env, fetchFn);
+  assert.deepEqual(second, { checked: true, recommendation: "ALLOW", resourceId: "res_d500" });
+  const third = await checkBeforePay(seller, "GET", env, fetchFn);
+  assert.equal(third.checked, true);
+  assert.equal(calls.filter((url) => url.includes("/resolve?")).length, 2);
+  assert.equal(calls.filter((url) => url.includes("/decision?")).length, 3);
+});
+
+test("a decision network error drops the cached id", async () => {
+  const seller = "https://seller.example/decision-network";
+  let decisions = 0;
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes("/resolve?")) return json({ resource: { resource_id: "res_net" } });
+    decisions += 1;
+    if (decisions === 1) throw new TypeError("network down");
+    return json({ recommendation: "WARN" });
+  };
+  const env = envWith();
+  const first = await checkBeforePay(seller, "GET", env, fetchFn);
+  assert.equal(first.checked, false);
+  assert.match(first.note ?? "", /network down/);
+  const second = await checkBeforePay(seller, "GET", env, fetchFn);
+  assert.deepEqual(second, { checked: true, recommendation: "WARN", resourceId: "res_net" });
+  assert.equal(calls.filter((url) => url.includes("/resolve?")).length, 2);
+});
+
+test("the id cache is keyed by base url, method, and url", async () => {
+  const seller = "https://seller.example/base-key";
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes("/resolve?")) {
+      const id = href.startsWith("https://other.test/") ? "res_b" : "res_a";
+      return json({ resource: { resource_id: id } });
+    }
+    return json({ recommendation: "ALLOW" });
+  };
+  const first = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+  const again = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+  const other = await checkBeforePay(seller, "GET", envWith("https://other.test/api/v1"), fetchFn);
+  assert.equal(first.resourceId, "res_a");
+  assert.equal(again.resourceId, "res_a");
+  assert.equal(other.resourceId, "res_b");
+  assert.deepEqual(calls.filter((url) => url.includes("/resolve?")), [
+    `${VET_BASE}/resolve?method=GET&q=${encodeURIComponent(seller)}`,
+    `https://other.test/api/v1/resolve?method=GET&q=${encodeURIComponent(seller)}`,
+  ]);
+});
+
+test("resolve encodes the method", async () => {
+  const seller = "https://seller.example/encode-method";
+  const method = "FOO BAR/baz";
+  let href = "";
+  const fetchFn: typeof fetch = async (url) => {
+    href = String(url);
+    return json({ endpoints: [] });
+  };
+  const result = await checkBeforePay(seller, method, envWith(), fetchFn);
+  assert.equal(result.note, "vet402: url not listed");
+  assert.equal(href, `${VET_BASE}/resolve?method=${encodeURIComponent(method)}&q=${encodeURIComponent(seller)}`);
+});
+
+test("the id cache drops the oldest entry past 500", async () => {
+  const fetchFn: typeof fetch = async (url) => {
+    const href = String(url);
+    if (href.includes("/resolve?")) {
+      const q = new URL(href).searchParams.get("q") ?? "";
+      return json({ resource: { resource_id: `id:${q}` } });
+    }
+    return json({ recommendation: "ALLOW" });
+  };
+  const env = envWith();
+  for (let i = 0; i < 500; i++) {
+    const result = await checkBeforePay(`https://seller.example/cap/${i}`, "GET", env, fetchFn);
+    assert.equal(result.resourceId, `id:https://seller.example/cap/${i}`);
+  }
+  await checkBeforePay("https://seller.example/cap/500", "GET", env, fetchFn);
+  let resolves = 0;
+  const counting: typeof fetch = async (url, init) => {
+    if (String(url).includes("/resolve?")) resolves += 1;
+    return fetchFn(url, init);
+  };
+  await checkBeforePay("https://seller.example/cap/1", "GET", env, counting);
+  assert.equal(resolves, 0);
+  await checkBeforePay("https://seller.example/cap/0", "GET", env, counting);
+  assert.equal(resolves, 1);
+});
+
+function hangUntilAbort(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal) {
+      reject(new Error("missing signal"));
+      return;
+    }
+    const abort = () => {
+      const reason = signal.reason;
+      reject(reason instanceof Error ? reason : new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function withDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still running after ${ms}ms`)), ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+test("a fetch that hangs until abort fails open within one 5 second budget", async () => {
+  const timeoutMs = 300;
+  const env = { ...envWith(), VET402_TIMEOUT_MS: String(timeoutMs) };
+  const seller = "https://seller.example/hang-budget";
+  const started = Date.now();
+  const result = await withDeadline(5_500, checkBeforePay(seller, "GET", env, (_url, init) => hangUntilAbort(init)));
+  const elapsed = Date.now() - started;
+  assert.equal(result.checked, false);
+  assert.match(result.note ?? "", /aborted due to timeout/);
+  assert.ok(elapsed < 5_500, `elapsed ${elapsed}`);
+  assert.ok(elapsed < timeoutMs + 1_000, `elapsed ${elapsed}`);
+
+  const signals: AbortSignal[] = [];
+  const shared = "https://seller.example/shared-budget";
+  const fetchFn: typeof fetch = (url, init) => {
+    const signal = init?.signal;
+    assert.ok(signal);
+    signals.push(signal);
+    if (String(url).includes("/resolve?")) return Promise.resolve(json({ resource: { resource_id: "res_budget" } }));
+    return hangUntilAbort(init);
+  };
+  const startedShared = Date.now();
+  const second = await withDeadline(5_500, checkBeforePay(shared, "POST", env, fetchFn));
+  const elapsedShared = Date.now() - startedShared;
+  assert.equal(second.checked, false);
+  assert.match(second.note ?? "", /aborted due to timeout/);
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0], signals[1]);
+  assert.ok(elapsedShared < 5_500, `elapsed ${elapsedShared}`);
+  assert.ok(elapsedShared < timeoutMs + 1_000, `elapsed ${elapsedShared}`);
 });
 
 type PaidCall = { url: string; init?: RequestInit };
@@ -293,6 +485,46 @@ test("BLOCK is a refusal: no payment, no signature, allowance unchanged", async 
     assert.equal(guard.receipts.at(-1)?.priceUsd, 0);
     assert.equal(fetched.filter((url) => url.includes("/resolve?")).length, 1);
   });
+});
+
+test("guard refuses a Vet402BlockError with nothing spent, and a lookalike Error counts as spent", async () => {
+  const route: RouteId = "reddit_comments";
+  const url = ROUTES[route].url;
+  const thrown = new Vet402BlockError(url, "res_guard_block");
+  assert.equal(thrown.name, "Vet402BlockError");
+  assert.equal(thrown.url, url);
+  assert.equal(thrown.resourceId, "res_guard_block");
+  assert.equal(thrown.message, `vet402 BLOCK: ${url} refused before payment (resource res_guard_block)`);
+
+  const quote = async () => ({ atomic: toAtomic(0.005), usd: 0.005 });
+  const guard = new Guard({
+    capUsd: 0.02,
+    maxPerCallUsd: 0.01,
+    allowed: [route],
+    payer: { name: "block", pay: async () => { throw thrown; } },
+    quote,
+  });
+  const refused = await guard.call(route, routeArgs[route]);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.ok ? "" : refused.reason, thrown.message);
+  assert.equal(guard.spentUsd, 0);
+  assert.equal(guard.receipts.at(-1)?.status, "refused");
+  assert.equal(guard.receipts.at(-1)?.priceUsd, 0);
+
+  const guard2 = new Guard({
+    capUsd: 0.02,
+    maxPerCallUsd: 0.01,
+    allowed: [route],
+    payer: { name: "lookalike", pay: async () => { throw new Error("vet402 BLOCK: forged refusal"); } },
+    quote,
+  });
+  const failed = await guard2.call(route, routeArgs[route]);
+  assert.equal(failed.ok, false);
+  assert.match(failed.ok ? "" : failed.reason, /^payment failed: vet402 BLOCK/);
+  assert.equal(guard2.spentUsd, 0.005);
+  assert.equal(guard2.receipts.at(-1)?.status, "failed");
+  assert.equal(guard2.receipts.at(-1)?.priceUsd, 0.005);
+  assert.match(guard2.receipts.at(-1)?.reason ?? "", /counted as spent/);
 });
 
 test("a missing resource, HTTP 500, or a timeout still pays and does not throw", async () => {

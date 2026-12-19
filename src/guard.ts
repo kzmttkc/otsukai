@@ -10,6 +10,7 @@
 // asks. A service that raised its price in between would be paid the new price. Altana's SDK still
 // checks the session's spend cap before it signs, so the allowance itself can't be passed.
 import type { Payer } from "./payer.js";
+import { Vet402BlockError } from "./vet402.js";
 import { ROUTES, type RouteId } from "./routes.js";
 import { TOKENS, CHAIN_ID } from "./config.js";
 
@@ -114,7 +115,7 @@ export class Guard {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       // Raised before any signature, so nothing was spent. The agent reads it as a refusal.
-      if (reason.startsWith("vet402 BLOCK")) return refuse(reason);
+      if (err instanceof Vet402BlockError) return refuse(reason);
       // We can't tell whether the payment settled before the error, so we count it as spent:
       // overcounting only shrinks this errand's budget, undercounting could take it past the cap.
       this.spentAtomic += quote.atomic;

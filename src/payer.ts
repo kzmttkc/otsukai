@@ -1,7 +1,7 @@
 // A payer sends one HTTP request and settles the x402 challenge it gets back.
 // The guard decides whether a call may be paid; the payer only does the paying.
 import type { Session } from "@altananetwork/sdk";
-import { checkBeforePay } from "./vet402.js";
+import { checkBeforePay, Vet402BlockError } from "./vet402.js";
 
 export type PaidResponse = {
   status: number;
@@ -45,7 +45,7 @@ export class AltanaSessionPayer implements Payer {
   async pay(url: string, body: unknown): Promise<PaidResponse> {
     const init = jsonInit(body);
     const vet = await checkBeforePay(url, String(init.method || "GET").toUpperCase());
-    if (vet.recommendation === "BLOCK") throw new Error(`vet402 BLOCK: ${url} refused before payment (resource ${vet.resourceId})`);
+    if (vet.recommendation === "BLOCK") throw new Vet402BlockError(url, `${vet.resourceId}`);
     const res = await this.client.fetchWithX402({
       session: this.session,
       url,
