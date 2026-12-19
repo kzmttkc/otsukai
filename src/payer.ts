@@ -44,7 +44,7 @@ export class AltanaSessionPayer implements Payer {
 
   async pay(url: string, body: unknown): Promise<PaidResponse> {
     const init = jsonInit(body);
-    const vet = await checkBeforePay(url, String(init.method || "GET").toUpperCase());
+    const vet = await checkBeforePay(url, String(init.method).toUpperCase());
     if (vet.recommendation === "BLOCK") throw new Vet402BlockError(url, `${vet.resourceId}`);
     const res = await this.client.fetchWithX402({
       session: this.session,

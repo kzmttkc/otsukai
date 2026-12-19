@@ -277,6 +277,101 @@ test("the id cache drops the oldest entry past 500", async () => {
   assert.equal(resolves, 1);
 });
 
+const HOUR_MS = 60 * 60 * 1000;
+
+async function withClock<T>(start: number, run: (advance: (ms: number) => void) => Promise<T>): Promise<T> {
+  const realNow = Date.now;
+  let now = start;
+  Date.now = () => now;
+  try {
+    return await run((ms) => {
+      now += ms;
+    });
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test("a cached id older than 1 hour is resolved again", async () => {
+  const seller = "https://seller.example/cache-old";
+  let resolves = 0;
+  const fetchFn: typeof fetch = async (url) => {
+    if (String(url).includes("/resolve?")) {
+      resolves += 1;
+      return json({ resource: { resource_id: `res_old_${resolves}` } });
+    }
+    return json({ recommendation: "ALLOW" });
+  };
+  await withClock(1_700_000_000_000, async (advance) => {
+    const first = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+    advance(HOUR_MS + 1);
+    const second = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+    assert.equal(first.resourceId, "res_old_1");
+    assert.equal(second.resourceId, "res_old_2");
+    assert.equal(resolves, 2);
+  });
+});
+
+test("a cached id younger than 1 hour is not resolved again", async () => {
+  const seller = "https://seller.example/cache-young";
+  let resolves = 0;
+  const fetchFn: typeof fetch = async (url) => {
+    if (String(url).includes("/resolve?")) {
+      resolves += 1;
+      return json({ resource: { resource_id: "res_young" } });
+    }
+    return json({ recommendation: "ALLOW" });
+  };
+  await withClock(1_700_000_000_000, async (advance) => {
+    const first = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+    advance(HOUR_MS - 1);
+    const second = await checkBeforePay(seller, "GET", envWith(), fetchFn);
+    assert.equal(first.resourceId, "res_young");
+    assert.equal(second.resourceId, "res_young");
+    assert.equal(resolves, 1);
+  });
+});
+
+test("bad VET402_TIMEOUT_MS values fall back to 5000 and the check returns", async () => {
+  const bad = ["", "0", "-1", "abc", "1e20", "6000"];
+  const seen: number[] = [];
+  const orig = AbortSignal.timeout;
+  AbortSignal.timeout = (ms: number) => {
+    seen.push(ms);
+    return orig.call(AbortSignal, ms);
+  };
+  try {
+    for (const raw of bad) {
+      const seller = `https://seller.example/timeout-knob/${encodeURIComponent(raw || "empty")}`;
+      const fetchFn: typeof fetch = async (url, init) => {
+        assert.equal(init?.signal?.aborted, false, raw);
+        if (String(url).includes("/resolve?")) return json({ resource: { resource_id: "res_knob" } });
+        return json({ recommendation: "ALLOW" });
+      };
+      const result = await checkBeforePay(seller, "GET", { ...envWith(), VET402_TIMEOUT_MS: raw }, fetchFn);
+      assert.deepEqual(result, { checked: true, recommendation: "ALLOW", resourceId: "res_knob" });
+    }
+    assert.deepEqual(seen, [5_000, 5_000, 5_000, 5_000, 5_000, 5_000]);
+  } finally {
+    AbortSignal.timeout = orig;
+  }
+});
+
+test("an empty or whitespace VET402_BASE_URL uses the default resolve URL", async () => {
+  const seller = "https://seller.example/default-base";
+  const expected = `https://vet402.com/api/v1/resolve?method=GET&q=${encodeURIComponent(seller)}`;
+  for (const base of ["", "   "]) {
+    const seen: string[] = [];
+    const fetchFn: typeof fetch = async (url) => {
+      seen.push(String(url));
+      return json({ endpoints: [] });
+    };
+    const result = await checkBeforePay(seller, "GET", { VET402_API_KEY: VET_KEY, VET402_BASE_URL: base }, fetchFn);
+    assert.equal(result.note, "vet402: url not listed");
+    assert.deepEqual(seen, [expected]);
+  }
+});
+
 function hangUntilAbort(init?: RequestInit): Promise<Response> {
   return new Promise((_resolve, reject) => {
     const signal = init?.signal;

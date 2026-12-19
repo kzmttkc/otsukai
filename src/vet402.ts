@@ -9,11 +9,13 @@
  */
 
 const DEFAULT_TIMEOUT_MS = 5_000;
-// Resource ids are cached by API base, method, and URL. A found id is kept. A miss is asked
-// again next time, so a record vet402 adds later is picked up without a restart. A failed
-// decision drops that entry. A new id past 500 drops the oldest.
+const CACHE_TTL_MS = 60 * 60 * 1_000;
+// Resource ids are cached by API base, method, and URL. Each entry stores the id with the
+// time it was stored and expires after 1 hour. An entry older than 1 hour is a miss and is
+// resolved again. A miss is asked again next time, so a record vet402 adds later is picked up
+// without a restart. A failed decision drops that entry. A new id past 500 drops the oldest.
 const CACHE_LIMIT = 500;
-const ids = new Map<string, string>();
+const ids = new Map<string, { id: string; at: number }>();
 
 export type Vet402Check = { checked: boolean; recommendation?: string; resourceId?: string; note?: string };
 
@@ -40,15 +42,18 @@ type Resolved = {
 } | null;
 
 function api(env: NodeJS.ProcessEnv): string {
-  return (env.VET402_BASE_URL ?? "https://vet402.com/api/v1").replace(/\/+$/, "");
+  const configured = env.VET402_BASE_URL?.trim();
+  const base = configured ? configured : "https://vet402.com/api/v1";
+  return base.replace(/\/+$/, "");
 }
 
-// VET402_TIMEOUT_MS lets a test use a short budget. Anything else stays at 5 seconds.
+// VET402_TIMEOUT_MS is a test knob. Only a finite number with 0 < n <= 5000 is used.
+// Anything else (empty, 0, negative, NaN, or larger than 5000) stays at 5 seconds.
 function timeoutMs(env: NodeJS.ProcessEnv): number {
   const raw = env.VET402_TIMEOUT_MS;
-  if (raw === undefined || raw.trim() === "") return DEFAULT_TIMEOUT_MS;
+  if (raw === undefined) return DEFAULT_TIMEOUT_MS;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(n) || n <= 0 || n > DEFAULT_TIMEOUT_MS) return DEFAULT_TIMEOUT_MS;
   return n;
 }
 
@@ -56,13 +61,26 @@ function cacheKey(base: string, method: string, url: string): string {
   return JSON.stringify([base, method, url]);
 }
 
+function cachedId(key: string): string | undefined {
+  const hit = ids.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > CACHE_TTL_MS) {
+    ids.delete(key);
+    return undefined;
+  }
+  return hit.id;
+}
+
 function rememberId(key: string, id: string): void {
-  if (ids.has(key)) return;
+  const now = Date.now();
+  const existing = ids.get(key);
+  if (existing && now - existing.at <= CACHE_TTL_MS) return;
+  if (existing) ids.delete(key);
   if (ids.size >= CACHE_LIMIT) {
     const oldest = ids.keys().next().value;
     if (oldest !== undefined) ids.delete(oldest);
   }
-  ids.set(key, id);
+  ids.set(key, { id, at: now });
 }
 
 async function getJson(url: string, fetchFn: typeof fetch, headers: Record<string, string>, signal: AbortSignal): Promise<unknown> {
@@ -91,7 +109,7 @@ export async function checkBeforePay(url: string, method: string, env: NodeJS.Pr
   try {
     const signal = AbortSignal.timeout(timeoutMs(env));
     const headers = { Authorization: `Bearer ${apiKey}` };
-    let id = ids.get(stored);
+    let id = cachedId(stored);
     if (!id) {
       const r = (await getJson(`${base}/resolve?method=${encodeURIComponent(method)}&q=${encodeURIComponent(url)}`, fetchFn, headers, signal)) as Resolved;
       id = r?.resource?.resource_id;
