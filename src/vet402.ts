@@ -9,6 +9,8 @@
  */
 
 const DEFAULT_TIMEOUT_MS = 5_000;
+// Every paid call here settles on Celo mainnet, so only a Celo listing of the URL is asked about.
+const NETWORK = encodeURIComponent("eip155:42220");
 const CACHE_TTL_MS = 60 * 60 * 1_000;
 // Resource ids are cached by API base, method, and URL. Each entry stores the id with the
 // time it was stored and expires after 1 hour. An entry older than 1 hour is a miss and is
@@ -104,6 +106,8 @@ export async function checkBeforePay(url: string, method: string, env: NodeJS.Pr
   const apiKey = env.VET402_API_KEY?.trim();
   if (!apiKey) return { checked: false };
   const base = api(env);
+  // The key is sent as a bearer token, so a base URL without TLS is never called.
+  if (!/^https:\/\//i.test(base)) return { checked: false, note: "vet402: VET402_BASE_URL must be https" };
   const stored = cacheKey(base, method, url);
   let deciding = false;
   try {
@@ -111,13 +115,14 @@ export async function checkBeforePay(url: string, method: string, env: NodeJS.Pr
     const headers = { Authorization: `Bearer ${apiKey}` };
     let id = cachedId(stored);
     if (!id) {
-      const r = (await getJson(`${base}/resolve?method=${encodeURIComponent(method)}&q=${encodeURIComponent(url)}`, fetchFn, headers, signal)) as Resolved;
-      id = r?.resource?.resource_id;
+      const r = (await getJson(`${base}/resolve?method=${encodeURIComponent(method)}&network=${NETWORK}&q=${encodeURIComponent(url)}`, fetchFn, headers, signal)) as Resolved;
+      // resource and method_fallback are exclusive in the API. If both ever arrive, treat it as a miss.
+      id = r?.method_fallback ? undefined : r?.resource?.resource_id;
       if (!id) return { checked: false, note: missNote(r, url) };
       rememberId(stored, id);
     }
     deciding = true;
-    const d = (await getJson(`${base}/resources/${id}/decision?role=payer`, fetchFn, headers, signal)) as {
+    const d = (await getJson(`${base}/resources/${encodeURIComponent(id)}/decision?role=payer&network=${NETWORK}`, fetchFn, headers, signal)) as {
       recommendation?: string;
     } | null;
     const recommendation = String(d?.recommendation ?? "").trim().toUpperCase();

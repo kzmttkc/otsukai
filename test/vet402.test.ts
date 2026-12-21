@@ -48,10 +48,10 @@ test("ALLOW, WARN, and BLOCK are returned with role=payer and a bearer token", a
       assertBearer(init);
       assert.ok(init?.signal);
       if (href.includes("/resolve?")) {
-        assert.equal(href, `${VET_BASE}/resolve?method=GET&q=${encodeURIComponent(seller)}`);
+        assert.equal(href, `${VET_BASE}/resolve?method=GET&network=eip155%3A42220&q=${encodeURIComponent(seller)}`);
         return json({ resource: { resource_id: id } });
       }
-      assert.equal(href, `${VET_BASE}/resources/${id}/decision?role=payer`);
+      assert.equal(href, `${VET_BASE}/resources/${id}/decision?role=payer&network=eip155%3A42220`);
       return json({ recommendation });
     };
     const result = await checkBeforePay(seller, "GET", envWith(), fetchFn);
@@ -66,7 +66,7 @@ test("resolve without a resource is not checked", async () => {
   const fetchFn: typeof fetch = async (url, init) => {
     calls.push(String(url));
     assertBearer(init);
-    assert.equal(String(url), `${VET_BASE}/resolve?method=POST&q=${encodeURIComponent(seller)}`);
+    assert.equal(String(url), `${VET_BASE}/resolve?method=POST&network=eip155%3A42220&q=${encodeURIComponent(seller)}`);
     return json({ endpoints: [] });
   };
   const result = await checkBeforePay(seller, "POST", envWith(), fetchFn);
@@ -128,7 +128,7 @@ test("second call does not resolve again", async () => {
       const method = new URL(href).searchParams.get("method");
       return json({ resource: { resource_id: `res_${method}` } });
     }
-    assert.match(href, /\/decision\?role=payer$/);
+    assert.match(href, /\/decision\?role=payer&network=eip155%3A42220$/);
     return json({ recommendation: "ALLOW" });
   };
   const env = { VET402_API_KEY: "k", VET402_BASE_URL: `${VET_BASE}/` };
@@ -139,8 +139,8 @@ test("second call does not resolve again", async () => {
   assert.equal(second.resourceId, "res_GET");
   assert.equal(otherMethod.resourceId, "res_POST");
   assert.deepEqual(calls.filter((url) => url.includes("/resolve?")), [
-    `${VET_BASE}/resolve?method=GET&q=${encodeURIComponent(seller)}`,
-    `${VET_BASE}/resolve?method=POST&q=${encodeURIComponent(seller)}`,
+    `${VET_BASE}/resolve?method=GET&network=eip155%3A42220&q=${encodeURIComponent(seller)}`,
+    `${VET_BASE}/resolve?method=POST&network=eip155%3A42220&q=${encodeURIComponent(seller)}`,
   ]);
   assert.equal(calls.filter((url) => url.includes("/decision?")).length, 3);
 });
@@ -233,8 +233,8 @@ test("the id cache is keyed by base url, method, and url", async () => {
   assert.equal(again.resourceId, "res_a");
   assert.equal(other.resourceId, "res_b");
   assert.deepEqual(calls.filter((url) => url.includes("/resolve?")), [
-    `${VET_BASE}/resolve?method=GET&q=${encodeURIComponent(seller)}`,
-    `https://other.test/api/v1/resolve?method=GET&q=${encodeURIComponent(seller)}`,
+    `${VET_BASE}/resolve?method=GET&network=eip155%3A42220&q=${encodeURIComponent(seller)}`,
+    `https://other.test/api/v1/resolve?method=GET&network=eip155%3A42220&q=${encodeURIComponent(seller)}`,
   ]);
 });
 
@@ -248,7 +248,7 @@ test("resolve encodes the method", async () => {
   };
   const result = await checkBeforePay(seller, method, envWith(), fetchFn);
   assert.equal(result.note, "vet402: url not listed");
-  assert.equal(href, `${VET_BASE}/resolve?method=${encodeURIComponent(method)}&q=${encodeURIComponent(seller)}`);
+  assert.equal(href, `${VET_BASE}/resolve?method=${encodeURIComponent(method)}&network=eip155%3A42220&q=${encodeURIComponent(seller)}`);
 });
 
 test("the id cache drops the oldest entry past 500", async () => {
@@ -359,7 +359,7 @@ test("bad VET402_TIMEOUT_MS values fall back to 5000 and the check returns", asy
 
 test("an empty or whitespace VET402_BASE_URL uses the default resolve URL", async () => {
   const seller = "https://seller.example/default-base";
-  const expected = `https://vet402.com/api/v1/resolve?method=GET&q=${encodeURIComponent(seller)}`;
+  const expected = `https://vet402.com/api/v1/resolve?method=GET&network=eip155%3A42220&q=${encodeURIComponent(seller)}`;
   for (const base of ["", "   "]) {
     const seen: string[] = [];
     const fetchFn: typeof fetch = async (url) => {
@@ -521,10 +521,10 @@ test("ALLOW and WARN still pay", async () => {
         fetched.push(url);
         assertBearer(init);
         if (url.includes("/resolve?")) {
-          assert.equal(url, `${VET_BASE}/resolve?method=POST&q=${encodeURIComponent(seller)}`);
+          assert.equal(url, `${VET_BASE}/resolve?method=POST&network=eip155%3A42220&q=${encodeURIComponent(seller)}`);
           return json({ resource: { resource_id: id } });
         }
-        assert.equal(url, `${VET_BASE}/resources/${id}/decision?role=payer`);
+        assert.equal(url, `${VET_BASE}/resources/${id}/decision?role=payer&network=eip155%3A42220`);
         return json({ recommendation: item.recommendation });
       };
       const { payer, paid } = recordingPayer();
@@ -552,11 +552,11 @@ test("BLOCK is a refusal: no payment, no signature, allowance unchanged", async 
       fetched.push(url);
       assertBearer(init);
       if (url.includes("/resolve?")) {
-        assert.equal(url, `${VET_BASE}/resolve?method=POST&q=${encodeURIComponent(seller)}`);
+        assert.equal(url, `${VET_BASE}/resolve?method=POST&network=eip155%3A42220&q=${encodeURIComponent(seller)}`);
         return json({ resource: { resource_id: id } });
       }
       if (url.includes("/decision?")) {
-        assert.equal(url, `${VET_BASE}/resources/${id}/decision?role=payer`);
+        assert.equal(url, `${VET_BASE}/resources/${id}/decision?role=payer&network=eip155%3A42220`);
         return json({ recommendation: "BLOCK" });
       }
       throw new Error(`unexpected fetch ${url}`);
@@ -651,4 +651,38 @@ test("a missing resource, HTTP 500, or a timeout still pays and does not throw",
       assert.equal(paid[0].init?.method, "POST");
     }
   });
+});
+
+test("a resource that arrives with method_fallback is not used", async () => {
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (url) => {
+    calls.push(String(url));
+    return json({ resource: { resource_id: "res_get" }, method_fallback: { matched_method: "GET" } });
+  };
+  const result = await checkBeforePay("https://seller.example/both", "POST", envWith(), fetchFn);
+  assert.deepEqual(result, { checked: false, note: "vet402: method mismatch (only GET on record)" });
+  assert.equal(calls.length, 1);
+});
+
+test("the resource id is encoded in the decision path", async () => {
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (url) => {
+    calls.push(String(url));
+    return String(url).includes("/resolve?") ? json({ resource: { resource_id: "a/../b?c#d" } }) : json({ recommendation: "ALLOW" });
+  };
+  await checkBeforePay("https://seller.example/encoded", "GET", envWith(), fetchFn);
+  assert.equal(calls[1], `${VET_BASE}/resources/a%2F..%2Fb%3Fc%23d/decision?role=payer&network=eip155%3A42220`);
+});
+
+test("a base URL without https is never called", async () => {
+  let called = false;
+  const fetchFn: typeof fetch = async () => {
+    called = true;
+    return json({});
+  };
+  for (const base of ["http://vet402.test/api/v1", "vet402.test/api/v1"]) {
+    const result = await checkBeforePay("https://seller.example/plain", "GET", envWith(base), fetchFn);
+    assert.deepEqual(result, { checked: false, note: "vet402: VET402_BASE_URL must be https" });
+  }
+  assert.equal(called, false);
 });
